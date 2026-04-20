@@ -12,7 +12,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import Toast from "react-native-toast-message";
-import { Delete, ArrowLeft, ChevronLeft, Phone, UserRound } from "lucide-react-native";
+import { Delete, ArrowLeft, ChevronDown, ChevronLeft, Phone, UserRound } from "lucide-react-native";
 import { useChargeStore } from "@/stores/charge.store";
 import { useCharge } from "@/hooks/useCharge";
 import { usePhoneNetwork } from "@/hooks/usePhoneNetwork";
@@ -20,7 +20,7 @@ import { useResolveAccount } from "@/hooks/useResolveAccount";
 import { useThemeMode } from "@/hooks/useThemeMode";
 import { getColors } from "@/lib/colors";
 import { PROVIDERS } from "@/constants/providers";
-import { isValidPhone } from "@/lib/validation";
+import { detectProvider, isValidPhone } from "@/lib/validation";
 
 type ActiveField = "amount" | "phone";
 
@@ -52,6 +52,8 @@ export default function CashierChargeScreen() {
 
   const [activeField, setActiveField] = useState<ActiveField>("amount");
   const [limitShake, setLimitShake] = useState(false);
+  const [hasManualProviderOverride, setHasManualProviderOverride] = useState(false);
+  const activeFieldRef = useRef<ActiveField>("amount");
   const cursorOpacity = useRef(new Animated.Value(1)).current;
   const shakeAnim = useRef(new Animated.Value(0)).current;
   const autoProvider = usePhoneNetwork(customerPhone);
@@ -79,8 +81,13 @@ export default function CashierChargeScreen() {
   const keyBorder = mode === "dark" ? "#3A4560" : "#C8C8CE";
 
   useEffect(() => {
-    if (autoProvider) setProvider(autoProvider);
-  }, [autoProvider]);
+    if (!autoProvider) {
+      if (!hasManualProviderOverride) setProvider(null);
+      return;
+    }
+
+    if (!hasManualProviderOverride) setProvider(autoProvider);
+  }, [autoProvider, hasManualProviderOverride, setProvider]);
 
   useEffect(() => {
     if (resolvedName) setCustomerName(resolvedName.accountName);
@@ -100,13 +107,45 @@ export default function CashierChargeScreen() {
     });
   }, []);
 
+  const selectField = useCallback((field: ActiveField) => {
+    activeFieldRef.current = field;
+    setActiveField(field);
+  }, []);
+
   const handlePhoneChange = (value: string) => {
+    selectField("phone");
     const digitsOnly = value.replace(/\D/g, "").slice(0, 10);
+    const detectedForInput = detectProvider(digitsOnly);
+    if (digitsOnly.length < 3) {
+      setHasManualProviderOverride(false);
+      setProvider(null);
+    } else if (!detectedForInput || (provider && detectedForInput !== provider)) {
+      setHasManualProviderOverride(false);
+    }
     setCustomerPhone(digitsOnly);
   };
 
+  const handleProviderSelect = (nextProvider: typeof provider) => {
+    if (!nextProvider) return;
+    setHasManualProviderOverride(autoProvider !== nextProvider);
+    setProvider(nextProvider);
+  };
+
+  const cycleProvider = () => {
+    const currentIndex = provider ? PROVIDERS.findIndex((p) => p.id === provider) : -1;
+    const nextProvider = PROVIDERS[(currentIndex + 1 + PROVIDERS.length) % PROVIDERS.length];
+    if (!nextProvider) return;
+    handleProviderSelect(nextProvider.id);
+  };
+
+  const revertToDetectedProvider = () => {
+    if (!autoProvider) return;
+    setHasManualProviderOverride(false);
+    setProvider(autoProvider);
+  };
+
   const handleKeyPress = (key: string) => {
-    if (activeField === "amount") {
+    if (activeFieldRef.current === "amount") {
       if (key === "del") { setAmount(amount.slice(0, -1)); return; }
       if (key === ".") { if (amount.includes(".")) return; setAmount(amount + "."); return; }
       const next = amount + key;
@@ -137,8 +176,16 @@ export default function CashierChargeScreen() {
       { amountGhs: parseFloat(amount), customerPhone, provider, ...(customerName ? { customerName } : {}) },
       {
         onSuccess: (result) => {
-          setChargeResult(result.transactionId, result.reference, result.requiresOtp);
-          Toast.show({ type: "success", text1: "Prompt Sent", text2: "Waiting for customer to approve" });
+          setChargeResult(result.transactionId, result.reference, result.requiresOtp, result.displayText);
+          const terminalStatus =
+            result.status === "failed" || result.status === "abandoned" || result.status === "timeout";
+          Toast.show({
+            type: terminalStatus ? "error" : "success",
+            text1: terminalStatus ? "Charge Not Completed" : "Payment Request Started",
+            text2: terminalStatus
+              ? result.displayText || "The payment request did not complete"
+              : result.displayText || "Ask your client to check their phone and complete the payment prompt.",
+          });
           router.replace("/(cashier)/charge/waiting");
         },
         onError: (err) => {
@@ -179,7 +226,7 @@ export default function CashierChargeScreen() {
         </View>
 
         {/* ── Amount display ── */}
-        <Pressable style={{ marginTop: 4 }} onPress={() => setActiveField("amount")}>
+        <Pressable style={{ marginTop: 4 }} onPressIn={() => selectField("amount")}>
           <Animated.View
             style={{
               borderRadius: 16,
@@ -222,7 +269,7 @@ export default function CashierChargeScreen() {
         </Pressable>
 
         {/* ── Customer section ── */}
-        <Pressable style={{ marginTop: 16 }} onPress={() => setActiveField("phone")}>
+        <Pressable style={{ marginTop: 16 }} onPressIn={() => selectField("phone")}>
           <View
             style={{
               borderRadius: 16,
@@ -239,7 +286,8 @@ export default function CashierChargeScreen() {
                 <TextInput
                   value={customerPhone}
                   onChangeText={handlePhoneChange}
-                  onFocus={() => setActiveField("phone")}
+                  onFocus={() => selectField("phone")}
+                  onPressIn={() => selectField("phone")}
                   placeholder={activeField === "phone" ? "" : "024 567 8901"}
                   placeholderTextColor={colors.textSecondary}
                   maxLength={10}
@@ -254,10 +302,35 @@ export default function CashierChargeScreen() {
                   selectionColor={colors.accent}
                 />
               </View>
-              {providerInfo && (
-                <View style={{ backgroundColor: `${providerInfo.color}20`, borderRadius: 100, paddingHorizontal: 10, paddingVertical: 4 }}>
-                  <Text style={{ fontSize: 11, fontWeight: "700", color: providerInfo.color }}>{providerInfo.name}</Text>
-                </View>
+              {customerPhone.length >= 3 && (
+                <Pressable
+                  onPress={cycleProvider}
+                  style={{
+                    backgroundColor: providerInfo ? `${providerInfo.color}20` : colors.card,
+                    borderRadius: 100,
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                    borderWidth: 1,
+                    borderColor: providerInfo ? providerInfo.color : colors.border,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: "700",
+                      color: providerInfo ? providerInfo.color : colors.textSecondary,
+                    }}
+                  >
+                    {providerInfo ? providerInfo.name : "Choose"}
+                  </Text>
+                  <ChevronDown
+                    size={12}
+                    color={providerInfo ? providerInfo.color : colors.textSecondary}
+                  />
+                </Pressable>
               )}
             </View>
 
@@ -279,9 +352,15 @@ export default function CashierChargeScreen() {
               </View>
             )}
           </View>
-          <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 4, marginLeft: 4 }}>
-            Customer phone number
-          </Text>
+          {autoProvider && hasManualProviderOverride && (
+            <View style={{ marginTop: 8, flexDirection: "row", justifyContent: "flex-end" }}>
+              <Pressable onPress={revertToDetectedProvider}>
+                <Text style={{ fontSize: 11, fontWeight: "700", color: colors.accent }}>
+                  Use detected {PROVIDERS.find((p) => p.id === autoProvider)?.name ?? autoProvider.toUpperCase()}
+                </Text>
+              </Pressable>
+            </View>
+          )}
         </Pressable>
 
         {/* ── Keypad ── */}

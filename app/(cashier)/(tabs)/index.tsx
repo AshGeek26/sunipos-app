@@ -20,7 +20,7 @@ export default function CashierDashboard() {
   const { data: profile } = useCashierProfile();
   const signOut = useSignOut();
   const summary = useCashierSummary("today");
-  const transactions = useCashierTransactions({ limit: 5 });
+  const transactions = useCashierTransactions({ limit: 5, period: "today" });
 
   const handleLogout = () => {
     signOut.mutate(undefined, {

@@ -9,6 +9,7 @@ async function request<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
+  const requestUrl = `${API_BASE_URL}${path}`;
   const { data: { session } } = await supabase.auth.getSession();
   const token = session?.access_token ?? null;
 
@@ -16,7 +17,7 @@ async function request<T>(
   const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
   try {
-    const res = await fetch(`${API_BASE_URL}${path}`, {
+    const res = await fetch(requestUrl, {
       ...options,
       signal: controller.signal,
       headers: {
@@ -39,6 +40,11 @@ async function request<T>(
     if (e instanceof DOMException && e.name === "AbortError") {
       throw new ApiError("Request timed out", "TIMEOUT", 0);
     }
+    console.error("[API network failure]", {
+      url: requestUrl,
+      method: options.method ?? "GET",
+      message: e instanceof Error ? e.message : "Network error",
+    });
     throw new ApiError(
       e instanceof Error ? e.message : "Network error",
       "NETWORK_ERROR",

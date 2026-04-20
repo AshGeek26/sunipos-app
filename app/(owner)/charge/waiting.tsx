@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
-import { View, Text, Pressable, ActivityIndicator, TextInput } from "react-native";
+import { View, Text, Pressable, ActivityIndicator, TextInput, Keyboard } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { Smartphone, RotateCw, ArrowLeft } from "lucide-react-native";
@@ -9,7 +9,7 @@ import { useBusinessSwitcher } from "@/hooks/useBusinessSwitcher";
 import { useCharge } from "@/hooks/useCharge";
 import { useThemeMode } from "@/hooks/useThemeMode";
 import { getColors } from "@/lib/colors";
-import { formatPhone } from "@/lib/format";
+import { formatClientActionMessage, formatPhone } from "@/lib/format";
 import { supabase } from "@/lib/supabase";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { CHARGE_TIMEOUT_MS, CHARGE_OTP_TIMEOUT_MS, CHARGE_POLL_INTERVAL_MS } from "@/constants/charge";
@@ -25,6 +25,7 @@ export default function WaitingScreen() {
     provider,
     transactionId,
     reference,
+    displayText,
     requiresOtp,
     setChargeResult,
     setFailureReason,
@@ -34,13 +35,27 @@ export default function WaitingScreen() {
   const [elapsed, setElapsed] = useState(0);
   const [resending, setResending] = useState(false);
   const [otp, setOtp] = useState("");
+  const [otpError, setOtpError] = useState<string | null>(null);
   const [otpPhaseComplete, setOtpPhaseComplete] = useState(!requiresOtp);
   const maxTimeoutMs = requiresOtp ? CHARGE_OTP_TIMEOUT_MS : CHARGE_TIMEOUT_MS;
+  const isTerminalStatus = (status: string) =>
+    status === "failed" || status === "abandoned" || status === "timeout";
   const channelRef = useRef<RealtimeChannel | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   const timerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   const startTimeRef = useRef(Date.now());
   const navigatedRef = useRef(false);
+  const requiresOtpRef = useRef(requiresOtp);
+  const otpPhaseCompleteRef = useRef(otpPhaseComplete);
+  const timeoutHandledRef = useRef(false);
+
+  useEffect(() => {
+    requiresOtpRef.current = requiresOtp;
+  }, [requiresOtp]);
+
+  useEffect(() => {
+    otpPhaseCompleteRef.current = otpPhaseComplete;
+  }, [otpPhaseComplete]);
 
   const navigateTo = useCallback((screen: "success" | "failed") => {
     if (navigatedRef.current) return;
@@ -52,6 +67,7 @@ export default function WaitingScreen() {
     }
     clearInterval(pollRef.current);
     clearInterval(timerRef.current);
+    timeoutHandledRef.current = true;
     router.replace(`/(owner)/charge/${screen}`);
   }, []);
 
@@ -60,7 +76,10 @@ export default function WaitingScreen() {
       if (status === "success") {
         navigateTo("success");
       } else if (status === "failed") {
-        setFailureReason(failReason ?? "Transaction Not Completed");
+        setFailureReason(
+          failReason ??
+            "The payment was not completed and the provider did not return a clear reason.",
+        );
         navigateTo("failed");
       }
     },
@@ -93,7 +112,7 @@ export default function WaitingScreen() {
       // Polling fallback
       pollRef.current = setInterval(async () => {
         // Pause verification while OTP is still required so we don't fail early.
-        if (requiresOtp && !otpPhaseComplete) return;
+        if (requiresOtpRef.current && !otpPhaseCompleteRef.current) return;
         try {
           const txn = await verify.mutateAsync(txnId);
           handleStatusUpdate(txn.status, txn.failureReason);
@@ -105,16 +124,17 @@ export default function WaitingScreen() {
       // Timer
       startTimeRef.current = Date.now();
       setElapsed(0);
+      timeoutHandledRef.current = false;
       timerRef.current = setInterval(() => {
-        // Pause timeout while waiting for OTP entry.
-        if (requiresOtp && !otpPhaseComplete) {
-          return;
-        }
         const now = Date.now();
         const ms = now - startTimeRef.current;
-        setElapsed(ms);
+        const effectiveElapsed = Math.min(ms, maxTimeoutMs);
+        setElapsed(effectiveElapsed);
 
-        if (ms >= maxTimeoutMs) {
+        const timeoutMs = requiresOtpRef.current ? CHARGE_OTP_TIMEOUT_MS : CHARGE_TIMEOUT_MS;
+        if (ms >= timeoutMs && !timeoutHandledRef.current) {
+          timeoutHandledRef.current = true;
+          clearInterval(timerRef.current);
           // Final verify attempt
           verify
             .mutateAsync(txnId)
@@ -122,18 +142,22 @@ export default function WaitingScreen() {
               if (txn.status === "success") {
                 navigateTo("success");
               } else {
-                setFailureReason("Payment request timed out");
+                setFailureReason(
+                  "Payment request timed out without provider confirmation",
+                );
                 navigateTo("failed");
               }
             })
             .catch(() => {
-              setFailureReason("Payment request timed out");
+              setFailureReason(
+                "Payment request timed out without provider confirmation",
+              );
               navigateTo("failed");
             });
         }
       }, 1000);
-    },
-    [handleStatusUpdate, maxTimeoutMs, navigateTo, otpPhaseComplete, requiresOtp, setFailureReason, verify],
+      },
+    [handleStatusUpdate, navigateTo, setFailureReason, verify],
   );
 
   // Initial setup
@@ -167,11 +191,22 @@ export default function WaitingScreen() {
       { amountGhs: parseFloat(amount), customerPhone, provider, ...(customerName ? { customerName } : {}) },
       {
         onSuccess: (result) => {
-          setChargeResult(result.transactionId, result.reference, result.requiresOtp);
+          setChargeResult(result.transactionId, result.reference, result.requiresOtp, result.displayText);
           setOtpPhaseComplete(!result.requiresOtp);
+          setOtpError(null);
           setOtp("");
+          Keyboard.dismiss();
           setResending(false);
-          Toast.show({ type: "success", text1: "Prompt Resent", text2: "Waiting for customer to approve" });
+          if (isTerminalStatus(result.status)) {
+            setFailureReason(result.displayText || "The payment request did not complete");
+            navigateTo("failed");
+            return;
+          }
+          Toast.show({
+            type: "success",
+            text1: result.requiresOtp ? "OTP Required" : "Payment Request Restarted",
+            text2: formatClientActionMessage(result.displayText, result.requiresOtp),
+          });
           setupSubscriptions(result.transactionId);
         },
         onError: (err) => {
@@ -189,25 +224,33 @@ export default function WaitingScreen() {
     const trimmedOtp = otp.trim();
     if (!/^\d{4,8}$/.test(trimmedOtp)) {
       Toast.show({ type: "error", text1: "Invalid OTP", text2: "Enter a 4-8 digit OTP code" });
+      setOtpError("Enter a valid 4-8 digit OTP");
       return;
     }
+    setOtpError(null);
 
     submitOtp.mutate(
       { txnId: transactionId, otp: trimmedOtp },
       {
         onSuccess: (result) => {
-          setChargeResult(result.transactionId, result.reference, result.requiresOtp);
-          setOtpPhaseComplete(true);
-          startTimeRef.current = Date.now();
-          setElapsed(0);
+          setChargeResult(result.transactionId, result.reference, result.requiresOtp, result.displayText);
+          setOtpPhaseComplete(!result.requiresOtp);
+          setOtpError(null);
           setOtp("");
+          Keyboard.dismiss();
+          if (isTerminalStatus(result.status)) {
+            setFailureReason(result.displayText || "The OTP could not be completed");
+            navigateTo("failed");
+            return;
+          }
           Toast.show({
             type: "success",
-            text1: "OTP Submitted",
-            text2: result.displayText || "Waiting for payment confirmation",
+            text1: result.requiresOtp ? "More Confirmation Needed" : "OTP Submitted",
+            text2: formatClientActionMessage(result.displayText, result.requiresOtp),
           });
         },
         onError: (err) => {
+          setOtpError(err.message);
           Toast.show({ type: "error", text1: "OTP Submission Failed", text2: err.message });
         },
       },
@@ -222,6 +265,7 @@ export default function WaitingScreen() {
     }
     clearInterval(pollRef.current);
     clearInterval(timerRef.current);
+    Keyboard.dismiss();
     router.replace("/(owner)/charge/amount");
   };
 
@@ -232,10 +276,17 @@ export default function WaitingScreen() {
   const maxSec = Math.floor((maxTimeoutMs % 60000) / 1000);
   const timerText = `${minutes}:${seconds.toString().padStart(2, "0")} / ${maxMin}:${maxSec.toString().padStart(2, "0")}`;
   const formattedAmount = parseFloat(amount).toFixed(2);
+  const waitingMessage = requiresOtp
+    ? formatClientActionMessage(displayText, true)
+    : formatClientActionMessage(displayText, false);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
       <View style={{ flex: 1, paddingHorizontal: 24 }}>
+        <Pressable
+          onPress={Keyboard.dismiss}
+          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}
+        />
         {/* Content */}
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
           <Smartphone size={56} color={colors.accent} />
@@ -249,7 +300,7 @@ export default function WaitingScreen() {
               textAlign: "center",
             }}
           >
-            Awaiting Customer Approval
+            Waiting For Client Confirmation
           </Text>
 
           {/* Amount */}
@@ -313,9 +364,7 @@ export default function WaitingScreen() {
                   lineHeight: 18,
                 }}
               >
-                {requiresOtp
-                  ? "Customer received an OTP SMS. Enter it below to continue"
-                  : "The customer needs to approve the\npayment on their phone"}
+                {waitingMessage}
               </Text>
 
               <ActivityIndicator
@@ -332,7 +381,7 @@ export default function WaitingScreen() {
                   fontVariant: ["tabular-nums"],
                 }}
               >
-                {requiresOtp && !otpPhaseComplete ? "Timer paused until OTP is submitted" : timerText}
+                {timerText}
               </Text>
             </>
           )}
@@ -345,6 +394,8 @@ export default function WaitingScreen() {
                 placeholder="Enter OTP code"
                 keyboardType="number-pad"
                 maxLength={8}
+                returnKeyType="done"
+                onSubmitEditing={handleSubmitOtp}
                 style={{
                   height: 48,
                   borderRadius: 12,
@@ -356,6 +407,11 @@ export default function WaitingScreen() {
                 }}
                 placeholderTextColor={colors.textSecondary}
               />
+              {otpError && (
+                <Text style={{ fontSize: 12, color: colors.danger }}>
+                  {otpError}
+                </Text>
+              )}
               <Pressable
                 onPress={handleSubmitOtp}
                 disabled={submitOtp.isPending}
@@ -449,7 +505,7 @@ export default function WaitingScreen() {
               textAlign: "center",
             }}
           >
-            The pending request will expire on its own
+            If the customer does not receive the prompt, you can resend it or go back and retry.
           </Text>
         </View>
       </View>

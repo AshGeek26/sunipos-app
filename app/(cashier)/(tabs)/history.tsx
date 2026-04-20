@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { View, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
@@ -20,12 +20,16 @@ export default function CashierHistoryScreen() {
   const [page, setPage] = useState(1);
 
   const summary = useCashierSummary(period);
-  const transactions = useCashierTransactions({ page, limit: 20 });
+  const transactions = useCashierTransactions({ page, limit: 20, period });
 
   useRefreshOnFocus(() => {
     summary.refetch();
     transactions.refetch();
   });
+
+  useEffect(() => {
+    setPage(1);
+  }, [period]);
 
   const hasMore =
     (transactions.data?.pagination?.page ?? 0) <

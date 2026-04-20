@@ -48,6 +48,7 @@ export default function HistoryScreen() {
     businessId: activeBusinessId ?? "",
     page,
     limit: 20,
+    period,
     status: statusFilter === "all" ? undefined : statusFilter,
     ownerOnly,
     staffId: staffIdFilter,

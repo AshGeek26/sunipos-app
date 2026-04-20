@@ -40,6 +40,7 @@ export default function OwnerDashboard() {
   const transactions = useTransactions({
     businessId: activeBusinessId ?? "",
     limit: 5,
+    period: "today",
     status: statusFilter === "all" ? undefined : statusFilter,
     ownerOnly,
     staffId: staffIdFilter,

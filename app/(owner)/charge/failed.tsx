@@ -5,18 +5,7 @@ import { XCircle } from "lucide-react-native";
 import { useChargeStore } from "@/stores/charge.store";
 import { useThemeMode } from "@/hooks/useThemeMode";
 import { getColors } from "@/lib/colors";
-import { formatPhone } from "@/lib/format";
-
-function mapFailureReason(reason: string | null): string {
-  if (!reason) return "The payment could not be completed.";
-  const lower = reason.toLowerCase();
-  if (lower.includes("insufficient")) return "Insufficient Funds";
-  if (lower.includes("timed out") || lower.includes("timeout"))
-    return "The customer did not approve in time";
-  if (lower.includes("not completed") || lower.includes("declined"))
-    return "The customer did not complete the payment";
-  return reason;
-}
+import { formatFailureReason, formatPhone } from "@/lib/format";
 
 export default function FailedScreen() {
   const mode = useThemeMode();
@@ -112,7 +101,7 @@ export default function FailedScreen() {
                 lineHeight: 20,
               }}
             >
-              {mapFailureReason(failureReason)}
+              {formatFailureReason(failureReason)}
             </Text>
           </View>
         </View>
